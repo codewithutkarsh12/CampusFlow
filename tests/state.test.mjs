@@ -1,0 +1,17 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { demo } from '../dist/infrastructure/dataset.js';
+import { recoverSchedule } from '../dist/domain/engine.js';
+import { initialState, beginDisruption, applyPlan, undo, reset, restore, serialize } from '../dist/application/state.js';
+const scenario = { id: 'D1', resourceType: 'room', resourceId: 'r1', slotIds: ['0-0'] };
+const setup = () => { const s = beginDisruption(initialState(demo), demo, scenario); return { s, plan: recoverSchedule(demo, s.sessions, scenario, { roomOnly: true }).plans[0] }; };
+test('apply changes schedule and undo restores pending scenario', () => { const { s, plan } = setup(); const a = applyPlan(demo, s, plan, s.revision, scenario.id); assert.equal(a.phase, 'applied'); assert.notDeepEqual(a.sessions, s.sessions); const u = undo(a); assert.deepEqual(u.sessions, s.sessions); assert.deepEqual(u.disruption, scenario); assert.equal(u.phase, 'pending'); assert.ok(u.revision > a.revision); });
+test('stale plan rejected after undo', () => { const { s, plan } = setup(); const u = undo(applyPlan(demo, s, plan, s.revision, scenario.id)); assert.throws(() => applyPlan(demo, u, plan, s.revision, scenario.id), /stale/i); });
+test('reset invalidates old revision', () => { const { s, plan } = setup(); const r = beginDisruption(reset(demo, s), demo, scenario); assert.throws(() => applyPlan(demo, r, plan, s.revision, scenario.id), /stale/i); });
+test('wrong disruption rejected', () => { const { s, plan } = setup(); assert.throws(() => applyPlan(demo, s, plan, s.revision, 'wrong'), /stale/i); });
+test('tampered schedule rejected', () => { const { s, plan } = setup(); const p = structuredClone(plan); p.sessions[0].roomId = 'r1'; assert.throws(() => applyPlan(demo, s, p, s.revision, scenario.id), /invalid/i); });
+test('new scenario blocked while another active', () => { const { s } = setup(); assert.throws(() => beginDisruption(s, demo, { ...scenario, id: 'D2' }), /reset/i); });
+test('persist and restore applied state', () => { const { s, plan } = setup(); const a = applyPlan(demo, s, plan, s.revision, scenario.id); assert.deepEqual(restore(demo, serialize(a)), a); });
+test('corrupted persisted state rejected', () => assert.throws(() => restore(demo, '{"revision":1,"sessions":[]}')));
+test('applied persisted state with invalid assignment rejected', () => { const { s, plan } = setup(); const a = applyPlan(demo, s, plan, s.revision, scenario.id); a.sessions[0].roomId = 'r1'; assert.throws(() => restore(demo, serialize(a))); });
+test('cost is recomputed when applied', () => { const { s, plan } = setup(); const a = applyPlan(demo, s, { ...plan, cost: -100 }, s.revision, scenario.id); assert.equal(a.history[0].cost, 10); });
